@@ -31,6 +31,7 @@ import {
 	getKavitaAPI,
 	getOptions,
 	getSeriesDetails,
+	getReadingListDetails,
 	getServerUnavailableMangaTiles,
 	reqeustToString
 } from './Common';
@@ -84,10 +85,14 @@ export class Kavya implements ChapterProviding, HomePageSectionsProviding, Manga
 	}
 
 	async getMangaDetails(mangaId: string): Promise<SourceManga> {
+		const detailsFunction = mangaId.startsWith('rl-') 
+			? getReadingListDetails 
+			: getSeriesDetails;
+			
 		return App.createSourceManga({
 			id: mangaId,
 			mangaInfo: App.createMangaInfo({
-				...(await getSeriesDetails(mangaId, this.requestManager, this.stateManager))
+				...(await detailsFunction(mangaId, this.requestManager, this.stateManager))
 			})
 		});
 	}
@@ -95,39 +100,69 @@ export class Kavya implements ChapterProviding, HomePageSectionsProviding, Manga
 	async getChapters(mangaId: string): Promise<Chapter[]> {
 		const kavitaAPI = await getKavitaAPI(this.stateManager);
 
-		const request = App.createRequest({
-			url: `${kavitaAPI.url}/Series/volumes`,
-			param: `?seriesId=${mangaId}`,
-			method: 'GET',
-		});
-
-		const response = await this.requestManager.schedule(request, 1);
-		const result = typeof response.data === 'string' ? JSON.parse(response.data) : response.data;
-
 		const chapters: any[] = [], specials: any[] = [];
 
-		let i = 0;
-		let j = 1;
-		for (const volume of result) {
-			for (const chapter of volume.chapters) {
-				const name = chapter.number === chapter.range ? chapter.titleName ?? '' : `${chapter.range.replace(`${chapter.number}-`, '')}${chapter.titleName ? ` - ${chapter.titleName}` : ''}`;
-				const title: string = chapter.range.endsWith('.epub') ? chapter.range.slice(0, -5) : chapter.range.slice(0, -4);
-				const progress: string = chapter.pagesRead === 0 ? '' : chapter.pages === chapter.pagesRead ? '· Read' : `· Reading ${chapter.pagesRead} page`;
+		if(mangaId.startsWith('rl-'))
+		{
+			const request = App.createRequest({
+				url: `${kavitaAPI.url}/ReadingList/items`,
+				param: `?readingListId=${mangaId.replace('rl-', '')}`,
+				method: 'GET'
+			});
+
+			const response = await this.requestManager.schedule(request, 1);
+			const result = typeof response.data === 'string' ? JSON.parse(response.data) : response.data;
+
+			for (const rlItem of result) {
+				const progress: string = rlItem.pagesRead === 0 ? '' : rlItem.pagesTotal === rlItem.pagesRead ? '· Read' : `· Reading ${rlItem.pagesRead} page`;
 				
 				const item: any = {
-					id: `${chapter.id}`,
-					mangaId: mangaId,
-					chapNum: chapter.number === '-100000' ? 1 : (chapter.isSpecial ? j++ : parseFloat(chapter.number)), // chapter.number is 0 when it's a special
-					name: chapter.isSpecial ? title : name,
-					time: new Date(chapter.releaseDate === '0001-01-01T00:00:00' ? chapter.created : chapter.releaseDate),
-					volume: chapter.isSpecial ? 0 : volume.name === '-100000' ? 0 : parseFloat(volume.name) , // assign both special and chapters w/o volumes w/ volume 0 as it's hidden by paperback
-					group: `${(chapter.isSpecial ? 'Specials · ' : '')}${chapter.pages} pages ${progress}`,
-					_index: i++,
-					// sortIndex is unused, as it seems to have an issue when changing the sort order
+					id: `${rlItem.chapterId}`,
+					mangaId: rlItem.seriesId,
+					chapNum: rlItem.order + 1,
+					name: `${rlItem.seriesName} #${rlItem.chapterNumber}`,
+					time: new Date(rlItem.releaseDate),
+					group: `${(rlItem.isSpecial ? 'Specials · ' : '')}${rlItem.pagesTotal} pages ${progress}`,
+					_index: rlItem.order,
 				};
 				
-				if (chapter.isSpecial) specials.push(item);
+				if (rlItem.isSpecial) specials.push(item);
 				else chapters.push(item);
+			}
+		} else {
+			const request = App.createRequest({
+				url: `${kavitaAPI.url}/Series/volumes`,
+				param: `?seriesId=${mangaId}`,
+				method: 'GET',
+			});
+
+			const response = await this.requestManager.schedule(request, 1);
+			const result = typeof response.data === 'string' ? JSON.parse(response.data) : response.data;
+
+			let i = 0;
+			let j = 1;
+			
+			for (const volume of result) {
+				for (const chapter of volume.chapters) {
+					const name = chapter.number === chapter.range ? chapter.titleName ?? '' : `${chapter.range.replace(`${chapter.number}-`, '')}${chapter.titleName ? ` - ${chapter.titleName}` : ''}`;
+					const title: string = chapter.range.endsWith('.epub') ? chapter.range.slice(0, -5) : chapter.range.slice(0, -4);
+					const progress: string = chapter.pagesRead === 0 ? '' : chapter.pages === chapter.pagesRead ? '· Read' : `· Reading ${chapter.pagesRead} page`;
+					
+					const item: any = {
+						id: `${chapter.id}`,
+						mangaId: mangaId,
+						chapNum: chapter.number === '-100000' ? 1 : (chapter.isSpecial ? j++ : parseFloat(chapter.number)), // chapter.number is 0 when it's a special
+						name: chapter.isSpecial ? title : name,
+						time: new Date(chapter.releaseDate === '0001-01-01T00:00:00' ? chapter.created : chapter.releaseDate),
+						volume: chapter.isSpecial ? 0 : volume.name === '-100000' ? 0 : parseFloat(volume.name) , // assign both special and chapters w/o volumes w/ volume 0 as it's hidden by paperback
+						group: `${(chapter.isSpecial ? 'Specials · ' : '')}${chapter.pages} pages ${progress}`,
+						_index: i++,
+						// sortIndex is unused, as it seems to have an issue when changing the sort order
+					};
+					
+					if (chapter.isSpecial) specials.push(item);
+					else chapters.push(item);
+				}
 			}
 		}
 
@@ -263,7 +298,7 @@ export class Kavya implements ChapterProviding, HomePageSectionsProviding, Manga
 		// We won't use `await this.getKavitaAPI()` as we do not want to throw an error on
 		// the homepage when server settings are not set
 		const kavitaAPI = await getKavitaAPI(this.stateManager);
-		const { showOnDeck, showRecentlyUpdated, showNewlyAdded, excludeUnsupportedLibrary } = await getOptions(this.stateManager);
+		const { showOnDeck, showRecentlyUpdated, showNewlyAdded, showReadingLists, excludeUnsupportedLibrary } = await getOptions(this.stateManager);
 		const pageSize = (await getOptions(this.stateManager)).pageSize / 2;
 
 		// The source define two homepage sections: new and latest
@@ -291,6 +326,16 @@ export class Kavya implements ChapterProviding, HomePageSectionsProviding, Manga
 			sections.push(App.createHomeSection({
 				id: 'newlyadded',
 				title: 'Newly Added Series',
+				containsMoreItems: false,
+				type: 'singleRowNormal'
+			}));
+		}
+
+		/* Reading Lists */
+		if(showReadingLists){
+			sections.push(App.createHomeSection({
+				id:'readinglists',
+				title: 'Reading Lists',
 				containsMoreItems: false,
 				type: 'singleRowNormal'
 			}));
@@ -327,7 +372,7 @@ export class Kavya implements ChapterProviding, HomePageSectionsProviding, Manga
 		}
 
 		for (const section of sections) {
-			let apiPath: string, body: any = {}, id: string = 'id', title: string = 'name';
+			let apiPath: string, body: any = {}, id: string = 'id', title: string = 'name', isReadingList: boolean = false;
 			switch (section.id) {
 				case 'ondeck':
 					apiPath = `${kavitaAPI.url}/Series/on-deck?PageNumber=1&PageSize=${pageSize}`;
@@ -338,6 +383,11 @@ export class Kavya implements ChapterProviding, HomePageSectionsProviding, Manga
 					break;
 				case 'newlyadded':
 					apiPath = `${kavitaAPI.url}/Series/recently-added-v2?PageNumber=1&PageSize=${pageSize}`;
+					break;
+				case 'readinglists':
+					apiPath = `${kavitaAPI.url}/ReadingList/lists`;
+					title = 'title';
+					isReadingList = true;
 					break;
 				default:
 					apiPath = `${kavitaAPI.url}/Series/v2?PageNumber=1&PageSize=${pageSize}`;
@@ -366,12 +416,22 @@ export class Kavya implements ChapterProviding, HomePageSectionsProviding, Manga
 					
 					for (const series of result) {
 						if (excludeUnsupportedLibrary && excludeLibraryIds.includes(series.libraryId)) continue;
-						tiles.push(App.createPartialSourceManga({
-							title: series[title],
-							image: `${kavitaAPI.url}/image/series-cover?seriesId=${series[id]}&apiKey=${kavitaAPI.key}`,
-							mangaId: `${series[id]}`,
-							subtitle: undefined
-						}));
+
+						if (isReadingList) {
+							tiles.push(App.createPartialSourceManga({
+								title: series[title],
+								image: `${kavitaAPI.url}/Image/readinglist-cover?readingListId=${series[id]}&apiKey=${kavitaAPI.key}`,
+								mangaId: `rl-${series[id]}`,
+								subtitle: undefined
+							}));
+						} else {
+							tiles.push(App.createPartialSourceManga({
+								title: series[title],
+								image: `${kavitaAPI.url}/image/series-cover?seriesId=${series[id]}&apiKey=${kavitaAPI.key}`,
+								mangaId: `${series[id]}`,
+								subtitle: undefined
+							}));
+						}
 					}
 					
 					section.items = tiles;

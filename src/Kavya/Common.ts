@@ -147,6 +147,51 @@ export async function getSeriesDetails(mangaId: string, requestManager: RequestM
 	};
 }
 
+export async function getReadingListDetails(mangaId: string, requestManager: RequestManager, stateManager: SourceStateManager) {
+	const kavitaAPI = await getKavitaAPI(stateManager);
+	const readingListId = mangaId.replace('rl-', '');
+
+	const readingListRequest = App.createRequest({
+		url: `${kavitaAPI.url}/ReadingList?readingListId=${readingListId}`,
+		method: 'GET',
+	})
+
+	const readingListMetadataRequest = App.createRequest({
+		url: `${kavitaAPI.url}/ReadingList/all-people?readingListId=${readingListId}`,
+		method: 'GET',
+	})
+
+	const promises: Promise<Response>[] = [];
+
+	promises.push(requestManager.schedule(readingListRequest, 1));
+	promises.push(requestManager.schedule(readingListMetadataRequest, 1));
+
+	const responses: Response[] = await Promise.all(promises);
+
+	const readingListResult = typeof responses[0]?.data === 'string' ? JSON.parse(responses[0]?.data) : responses[0]?.data;
+	const readingListMetadataResult = typeof responses[1]?.data === 'string' ? JSON.parse(responses[1]?.data) : responses[1]?.data;
+
+	let artists = [];
+	for (const penciller of readingListMetadataResult.pencillers) {
+		artists.push(penciller.name);
+	}
+
+	let authors = [];
+	for (const writer of readingListMetadataResult.writers) {
+		authors.push(writer.name);
+	}
+
+	return {
+		image: `${kavitaAPI.url}/image/readinglist-cover?readingListId=${readingListId}&apiKey=${kavitaAPI.key}`,
+		artist: artists.join(', '),
+		author: authors.join(', '),
+		desc: "",
+		status: 'Unknown',
+		hentai: false,
+		titles: [readingListResult.title],
+	};
+}
+
 export function reqeustToString(request: Request): string {
 	return JSON.stringify({
 		url: request.url,
@@ -175,6 +220,7 @@ export const DEFAULT_VALUES: any = {
 	showOnDeck: true,
 	showRecentlyUpdated: true,
 	showNewlyAdded: true,
+	showReadingLists: true,
 	excludeUnsupportedLibrary: false,
 	
 	enableRecursiveSearch: false
@@ -211,6 +257,7 @@ export async function getOptions(
 	showOnDeck: boolean;
 	showRecentlyUpdated: boolean;
 	showNewlyAdded: boolean;
+	showReadingLists: boolean;
 	excludeUnsupportedLibrary: boolean;
 	enableRecursiveSearch: boolean;
 }> {
@@ -218,9 +265,10 @@ export async function getOptions(
 	const showOnDeck = (await stateManager.retrieve('showOnDeck') as boolean) ?? DEFAULT_VALUES.showOnDeck;
 	const showRecentlyUpdated = (await stateManager.retrieve('showRecentlyUpdated') as boolean) ?? DEFAULT_VALUES.showRecentlyUpdated;
 	const showNewlyAdded = (await stateManager.retrieve('showNewlyAdded') as boolean) ?? DEFAULT_VALUES.showNewlyAdded;
+	const showReadingLists = (await stateManager.retrieve('showReadingLists') as boolean) ?? DEFAULT_VALUES.showReadingLists;
 	const excludeUnsupportedLibrary = (await stateManager.retrieve('excludeUnsupportedLibrary') as boolean) ?? DEFAULT_VALUES.excludeUnsupportedLibrary;
 
 	const enableRecursiveSearch = (await stateManager.retrieve('enableRecursiveSearch') as boolean) ?? DEFAULT_VALUES.enableRecursiveSearch;
 
-	return { pageSize, showOnDeck, showRecentlyUpdated, showNewlyAdded, excludeUnsupportedLibrary, enableRecursiveSearch };
+	return { pageSize, showOnDeck, showRecentlyUpdated, showNewlyAdded, showReadingLists, excludeUnsupportedLibrary, enableRecursiveSearch };
 }
